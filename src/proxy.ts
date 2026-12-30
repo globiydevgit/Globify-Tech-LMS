@@ -3,6 +3,7 @@ import { getToken } from "next-auth/jwt";
 import { SURFACE_ROLES, type RoleKey } from "@/lib/rbac/permissions";
 import { isSecureRequest } from "@/lib/auth-cookie";
 import { sameSitePath } from "@/lib/same-site-path";
+import { NEW_ACCOUNT_COOKIE } from "@/lib/meta-pixel";
 
 /**
  * Edge-level gate. Coarse checks only (is there a session? does a role match the
@@ -42,6 +43,9 @@ export default async function proxy(request: NextRequest) {
   // Signed-in users skip auth pages.
   if (token && AUTH_PAGES.some((p) => pathname === p)) {
     const next = request.nextUrl.searchParams.get("next");
+    // An account just made with Google or Facebook would go straight to a dashboard, where
+    // nothing is reported to Meta. It makes one short stop on a public page first.
+    if (!next && request.cookies.has(NEW_ACCOUNT_COOKIE)) return NextResponse.redirect(new URL("/sign-up/done", request.url));
     return NextResponse.redirect(new URL(sameSitePath(next) ?? homeFor(roles), request.url));
   }
 

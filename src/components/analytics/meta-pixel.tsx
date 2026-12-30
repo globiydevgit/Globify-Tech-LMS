@@ -11,10 +11,14 @@
  *    dashboards included. The effect below reports the public ones instead;
  *  - autoConfig: Meta would report the buttons people press, on any page.
  * A page view also carries the address of the page before it. The pages the pixel
- * leaves out therefore pass on only the site's name when a visitor leaves them, or
+ * leaves out, and the sign-in and sign-up pages, therefore pass on only the site's name when a visitor leaves them, or
  * the token in a password reset link would reach Meta from the next page. The value
  * must not be "no-referrer": forms on those pages would then be refused, because
  * the browser would no longer say which site they were sent from.
+ *
+ * Results (an application, a workshop seat, a new account) are reported by the
+ * forms themselves with reportResult(). New accounts made with Google or Facebook
+ * have no form, so they are picked up here from a cookie.
  *
  * Production only, so development never counts as visitors.
  */
@@ -22,13 +26,7 @@
 import * as React from "react";
 import Script from "next/script";
 import { usePathname } from "next/navigation";
-import { isPixelPage, META_PIXEL_ID } from "@/lib/meta-pixel";
-
-declare global {
-  interface Window {
-    fbq?: (...args: unknown[]) => void;
-  }
-}
+import { hidesItsAddress, isPixelAddress, isPixelPage, META_PIXEL_ID, pauseReports, reportResult, resumeReports, takeNewAccount } from "@/lib/meta-pixel";
 
 const BASE_CODE = `!function(f,b,e,v,n,t,s)
 {if(f.fbq)return;n=f.fbq=function(){n.callMethod?
@@ -50,13 +48,17 @@ export function MetaPixel() {
 
   // Runs after the script below, whose own effect comes first because it is a child.
   React.useEffect(() => {
-    if (active) window.fbq?.("track", "PageView");
+    if (!active || !isPixelAddress(window.location.pathname, window.location.search)) return pauseReports();
+    resumeReports();
+    window.fbq?.("track", "PageView");
+    if (takeNewAccount()) reportResult("CompleteRegistration");
   }, [active, pathname]);
 
-  if (!isPublic) return <meta name="referrer" content="strict-origin" />;
-  if (!active) return null;
+  const referrer = hidesItsAddress(pathname) ? <meta name="referrer" content="strict-origin" /> : null;
+  if (!active) return referrer;
   return (
     <>
+      {referrer}
       <Script id="meta-pixel">{BASE_CODE}</Script>
       <noscript>
         {/* eslint-disable-next-line @next/next/no-img-element -- a tracking pixel, not a picture */}

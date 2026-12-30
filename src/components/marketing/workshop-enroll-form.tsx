@@ -17,6 +17,7 @@ import { SimpleSelect } from "@/components/ui/select";
 import { RadioGroup, RadioGroupItem, RadioCard } from "@/components/ui/radio-group";
 import { calendarLink, formatWorkshopDate, optionLabel, workshopTimeRange, WORKSHOP_ATTENDANCE, WORKSHOP_LEVELS, WORKSHOP_OCCUPATIONS, WORKSHOP_REFERRERS, WORKSHOP_TRACKS } from "@/lib/workshops";
 import { cn } from "@/lib/utils";
+import { reportResult } from "@/lib/meta-pixel";
 
 export interface WorkshopEnrollFormProps {
   sessions: WorkshopSession[];
@@ -62,6 +63,10 @@ function SessionOption({ session, selected }: { session: WorkshopSession; select
 
 export function WorkshopEnrollForm({ sessions, initialDate, defaults, campusAddress, whatsapp }: WorkshopEnrollFormProps) {
   const [state, action, pending] = useActionState(enrollWorkshopAction, null);
+  // Someone who was already on the list only updated their details: that is not a new booking.
+  React.useEffect(() => {
+    if (state?.ok && !state.data.alreadyRegistered) reportResult("Schedule", { content_name: "Saturday Workshop" });
+  }, [state]);
   const firstOpen = sessions.find((s) => s.status === "OPEN");
   const preselected = sessions.find((s) => s.date === initialDate && s.status === "OPEN") ?? firstOpen;
   const [date, setDate] = React.useState<string>(preselected?.date ?? "");

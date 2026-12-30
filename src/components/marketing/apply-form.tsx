@@ -21,6 +21,7 @@ import { FileUploader, type UploadedFile } from "@/components/ui/file-uploader";
 import { Alert } from "@/components/ui/alert";
 import { toast } from "@/components/ui/toaster";
 import { cn, formatDate } from "@/lib/utils";
+import { reportResult } from "@/lib/meta-pixel";
 
 export interface ApplyCourseOption {
   id: string;
@@ -96,6 +97,7 @@ export function ApplyForm({ courses, initialCourseSlug, signedIn, defaults }: { 
             return;
           }
           setResult(res.data);
+          reportResult("SubmitApplication", { content_name: courses.find((c) => c.id === data.courseId)?.title ?? "Course" });
         }),
       () => toast.error("Please fix the highlighted fields."),
     )();

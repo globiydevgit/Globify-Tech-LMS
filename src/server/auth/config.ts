@@ -13,6 +13,7 @@ import { checkRateLimit } from "@/server/rate-limit";
 import { createStudentAccount } from "@/server/services/users";
 import { applyReferralAtSignup } from "@/server/services/referrals";
 import { REFERRAL_COOKIE } from "@/lib/referrals";
+import { NEW_ACCOUNT_COOKIE } from "@/lib/meta-pixel";
 import { audit } from "@/server/audit";
 import { log } from "@/server/log";
 import type { RoleKey } from "@/lib/rbac";
@@ -133,6 +134,15 @@ async function applyReferralCookie(userId: string) {
   }
 }
 
+/** Lets the next public page report the new account to Meta, as the email sign-up form does itself. */
+async function markNewAccount() {
+  try {
+    (await cookies()).set(NEW_ACCOUNT_COOKIE, "1", { path: "/", maxAge: 30 * 60, sameSite: "lax", secure: process.env.NODE_ENV === "production" });
+  } catch (error) {
+    log.warn("new account not marked", { error: (error as Error).message });
+  }
+}
+
 const prismaAdapter = PrismaAdapter(prisma);
 const adapter: Adapter = {
   ...prismaAdapter,
@@ -142,6 +152,7 @@ const adapter: Adapter = {
   async createUser(user) {
     const { user: created } = await createStudentAccount({ name: user.name?.trim() || user.email.split("@")[0]!, email: user.email });
     await applyReferralCookie(created.id);
+    await markNewAccount();
     await audit({ actorId: created.id, actorRoles: ["STUDENT"], action: "auth.signup", entityType: "User", entityId: created.id });
     return { id: created.id, email: created.email, name: created.name, emailVerified: null };
   },

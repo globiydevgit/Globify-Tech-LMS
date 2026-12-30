@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/form";
 import { Alert } from "@/components/ui/alert";
 import { Checkbox } from "@/components/ui/checkbox";
+import { reportResult } from "@/lib/meta-pixel";
 
 function PasswordInput(props: React.ComponentProps<typeof Input>) {
   const [show, setShow] = React.useState(false);
@@ -135,6 +136,7 @@ export function SignUpForm({ next, labels, oauth = [] }: { next?: string; labels
   const [state, action, pending] = useActionState(signUpAction, null);
   React.useEffect(() => {
     if (state?.ok) {
+      reportResult("CompleteRegistration");
       router.replace(next && next.startsWith("/") ? next : state.data.redirectTo);
       router.refresh();
     }
