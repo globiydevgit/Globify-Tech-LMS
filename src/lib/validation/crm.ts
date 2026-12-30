@@ -100,6 +100,36 @@ export const applicationSchema = z.object({
 });
 export type ApplicationInput = z.infer<typeof applicationSchema>;
 
+/** Text in a draft: blank, half-typed or missing is fine, only the length is limited. */
+const draftText = (max: number) => z.string().trim().max(max, `Keep this to ${max} characters or fewer`).nullish().transform((v) => v ?? "");
+
+/**
+ * An application saved before it is finished. Only the course is required; the
+ * rest is kept as typed, and applicationSchema checks it when it is submitted.
+ */
+export const applicationDraftSchema = z.object({
+  courseId: uuid,
+  preferredMode: learningMode,
+  preferredBatchId: uuid.nullish(),
+  personal: z.object({
+    firstName: draftText(60),
+    lastName: draftText(60),
+    email: draftText(200),
+    phone: draftText(20),
+    whatsapp: draftText(20),
+    city: draftText(80),
+    dateOfBirth: draftText(20),
+    gender: z.enum(["male", "female", "other", "prefer_not"]).optional(),
+    address: draftText(300),
+  }),
+  education: z.array(z.object({ level: draftText(60), institution: draftText(120), field: draftText(120), year: draftText(10) })).max(6),
+  experience: z.array(z.object({ title: draftText(100), company: draftText(120), years: z.unknown().optional().transform((v) => (typeof v === "number" || typeof v === "string" ? String(v).slice(0, 10) : "")) })).max(6).default([]),
+  goals: draftText(2000),
+  documents: applicationSchema.shape.documents,
+});
+export type ApplicationDraftInput = z.input<typeof applicationDraftSchema>;
+export type ApplicationDraft = z.output<typeof applicationDraftSchema>;
+
 export const applicationDecisionSchema = z.object({
   applicationId: uuid,
   decision: z.enum(["APPROVED", "REJECTED", "WAITLISTED", "UNDER_REVIEW"]),

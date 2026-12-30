@@ -1,7 +1,7 @@
 import "server-only";
 import { prisma, type Prisma } from "@/server/db/prisma";
 import { AppError } from "@/server/errors";
-import type { ApplicationInput } from "@/lib/validation/crm";
+import { applicationDraftSchema, type ApplicationDraft, type ApplicationInput } from "@/lib/validation/crm";
 import { createStudentAccount, ensureStudentProfile } from "./users";
 import { enrollStudent } from "./enrollments";
 import { createInvoiceFromFeePlan } from "./finance";
@@ -24,39 +24,67 @@ export async function nextApplicationNumber(tx: Pick<Prisma.TransactionClient, "
   return `${prefix}${String(max + 1).padStart(5, "0")}`;
 }
 
-/** Submit (or save as draft) an application. Works for signed-in users and guests. */
-export async function submitApplication(input: ApplicationInput, params: { userId?: string | null; submit: boolean; leadId?: string | null }) {
+/**
+ * Writes an application, finished or not. A signed-in applicant's draft is
+ * reused: the one they opened (draftId), else the one for the same course.
+ */
+async function storeApplication(input: ApplicationInput | ApplicationDraft, personal: Record<string, unknown>, params: { userId?: string | null; draftId?: string | null; submit: boolean }) {
   const course = await prisma.course.findFirst({ where: { id: input.courseId, status: "PUBLISHED", deletedAt: null }, select: { id: true, title: true } });
   if (!course) throw AppError.notFound("Course");
   if (input.preferredBatchId) {
     const batch = await prisma.batch.findFirst({ where: { id: input.preferredBatchId, courseId: course.id, deletedAt: null } });
     if (!batch) throw AppError.validation("Choose a batch that belongs to this course.");
   }
-  const personal = { ...input.personal, phone: normalizePhone(input.personal.phone), whatsapp: input.personal.whatsapp ? normalizePhone(input.personal.whatsapp) : null };
 
   const application = await prisma.$transaction(async (tx) => {
-    const existingDraft = params.userId ? await tx.application.findFirst({ where: { applicantUserId: params.userId, courseId: course.id, status: "DRAFT" } }) : null;
+    const own = params.userId ? { applicantUserId: params.userId, status: "DRAFT" as const } : null;
+    const opened = own && params.draftId ? await tx.application.findFirst({ where: { ...own, id: params.draftId } }) : null;
+    const existingDraft = opened ?? (own ? await tx.application.findFirst({ where: { ...own, courseId: course.id }, orderBy: { updatedAt: "desc" } }) : null);
     const data = { courseId: course.id, preferredMode: input.preferredMode, preferredBatchId: input.preferredBatchId ?? null, personal: personal as never, education: input.education as never, experience: input.experience as never, goals: input.goals, status: params.submit ? ("SUBMITTED" as const) : ("DRAFT" as const), submittedAt: params.submit ? new Date() : null, applicantUserId: params.userId ?? null };
     const app = existingDraft ? await tx.application.update({ where: { id: existingDraft.id }, data }) : await tx.application.create({ data: { ...data, number: await nextApplicationNumber(tx) } });
     await tx.applicationDocument.deleteMany({ where: { applicationId: app.id } });
     if (input.documents.length) await tx.applicationDocument.createMany({ data: input.documents.map((d) => ({ applicationId: app.id, kind: d.kind, mediaId: d.mediaId })) });
     return app;
   });
+  return { application, course };
+}
 
-  if (params.submit) {
-    // Link or create a CRM lead so admissions sees the pipeline move.
-    const lead =
-      (params.leadId ? await prisma.lead.findUnique({ where: { id: params.leadId } }) : null) ??
-      (await prisma.lead.findFirst({ where: { deletedAt: null, OR: [{ phone: personal.phone }, ...(personal.email ? [{ email: personal.email }] : [])], stage: { notIn: ["ENROLLED", "LOST"] } }, orderBy: { createdAt: "desc" } }));
-    if (lead) {
-      await prisma.lead.update({ where: { id: lead.id }, data: { applicationId: application.id, courseId: course.id } });
-      await changeStage({ leadId: lead.id, stage: "APPLICATION", actorId: params.userId ?? lead.counsellorId ?? "", note: `Application ${application.number} submitted` }).catch(() => undefined);
-    } else {
-      await prisma.lead.create({ data: { name: `${personal.firstName} ${personal.lastName}`, phone: personal.phone, whatsapp: personal.whatsapp ?? personal.phone, email: personal.email, city: personal.city, courseId: course.id, source: "WEBSITE", stage: "APPLICATION", applicationId: application.id, score: 70, activities: { create: { type: "SYSTEM", summary: `Applied online (${application.number})` } } } });
-    }
-    if (params.userId) {
-      await notify({ userId: params.userId, event: "APPLICATION_STATUS", data: { number: application.number, course: course.title, status: "submitted" }, href: `/apply/${application.id}`, fallback: { title: `Application ${application.number} received`, body: `We're reviewing your application for ${course.title}. Admissions will be in touch within two working days.` } });
-    }
+/** Keep an unfinished application for a signed-in applicant. Details stay exactly as typed; nobody is notified. */
+export async function saveApplicationDraft(input: ApplicationDraft, params: { userId: string; draftId?: string | null }) {
+  const { application } = await storeApplication(input, input.personal, { ...params, submit: false });
+  return application;
+}
+
+/** The applicant's latest unfinished application: for one course, or for any course still open to applications. */
+export async function findApplicationDraft(userId: string, courseId?: string) {
+  const app = await prisma.application.findFirst({
+    where: { applicantUserId: userId, status: "DRAFT", course: { status: "PUBLISHED", deletedAt: null }, ...(courseId ? { courseId } : {}) },
+    orderBy: { updatedAt: "desc" },
+    include: { documents: { where: { media: { uploadedById: userId, deletedAt: null } }, include: { media: { select: { id: true, url: true, fileName: true, mime: true, size: true } } } } },
+  });
+  if (!app) return null;
+  const values = applicationDraftSchema.safeParse({ courseId: app.courseId, preferredMode: app.preferredMode, preferredBatchId: app.preferredBatchId, personal: app.personal, education: app.education, experience: app.experience ?? [], goals: app.goals, documents: app.documents.map((d) => ({ kind: d.kind, mediaId: d.mediaId })) });
+  if (!values.success) return null;
+  return { id: app.id, updatedAt: app.updatedAt, values: values.data, documents: app.documents.map((d) => ({ kind: d.kind, mediaId: d.mediaId, url: d.media.url, fileName: d.media.fileName, mime: d.media.mime, size: d.media.size })) };
+}
+
+/** Submit an application. Works for signed-in users and guests. */
+export async function submitApplication(input: ApplicationInput, params: { userId?: string | null; draftId?: string | null; leadId?: string | null }) {
+  const personal = { ...input.personal, phone: normalizePhone(input.personal.phone), whatsapp: input.personal.whatsapp ? normalizePhone(input.personal.whatsapp) : null };
+  const { application, course } = await storeApplication(input, personal, { userId: params.userId, draftId: params.draftId, submit: true });
+
+  // Link or create a CRM lead so admissions sees the pipeline move.
+  const lead =
+    (params.leadId ? await prisma.lead.findUnique({ where: { id: params.leadId } }) : null) ??
+    (await prisma.lead.findFirst({ where: { deletedAt: null, OR: [{ phone: personal.phone }, ...(personal.email ? [{ email: personal.email }] : [])], stage: { notIn: ["ENROLLED", "LOST"] } }, orderBy: { createdAt: "desc" } }));
+  if (lead) {
+    await prisma.lead.update({ where: { id: lead.id }, data: { applicationId: application.id, courseId: course.id } });
+    await changeStage({ leadId: lead.id, stage: "APPLICATION", actorId: params.userId ?? lead.counsellorId ?? "", note: `Application ${application.number} submitted` }).catch(() => undefined);
+  } else {
+    await prisma.lead.create({ data: { name: `${personal.firstName} ${personal.lastName}`, phone: personal.phone, whatsapp: personal.whatsapp ?? personal.phone, email: personal.email, city: personal.city, courseId: course.id, source: "WEBSITE", stage: "APPLICATION", applicationId: application.id, score: 70, activities: { create: { type: "SYSTEM", summary: `Applied online (${application.number})` } } } });
+  }
+  if (params.userId) {
+    await notify({ userId: params.userId, event: "APPLICATION_STATUS", data: { number: application.number, course: course.title, status: "submitted" }, href: `/apply/${application.id}`, fallback: { title: `Application ${application.number} received`, body: `We're reviewing your application for ${course.title}. Admissions will be in touch within two working days.` } });
   }
   return application;
 }

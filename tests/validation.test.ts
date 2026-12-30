@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { publicLeadSchema, applicationSchema, leadStageChangeSchema } from "@/lib/validation/crm";
+import { publicLeadSchema, applicationSchema, applicationDraftSchema, leadStageChangeSchema } from "@/lib/validation/crm";
 import { recordPaymentSchema, feePlanSchema, discountSchema } from "@/lib/validation/finance";
 import { batchSchema, enrollmentSchema } from "@/lib/validation/delivery";
 import { courseSchema } from "@/lib/validation/course";
@@ -63,6 +63,37 @@ describe("admissions application", () => {
 
   it("requires contact details", () => {
     expect(applicationSchema.safeParse({ ...valid, personal: { ...valid.personal, email: "" } }).success).toBe(false);
+  });
+});
+
+describe("saved application draft", () => {
+  const blank = {
+    courseId: "8f3e1c2a-1111-4222-8333-444455556666",
+    preferredMode: "HYBRID" as const,
+    preferredBatchId: null,
+    personal: { firstName: "", lastName: "", email: "", phone: "", whatsapp: "", city: "", dateOfBirth: "", gender: undefined, address: "" },
+    education: [{ level: "", institution: "", field: "", year: "" }],
+    experience: [],
+    goals: "",
+    documents: [],
+    acceptTerms: false,
+  };
+
+  it("accepts a form that is still blank, without the terms ticked", () => {
+    expect(applicationDraftSchema.safeParse(blank).success).toBe(true);
+    expect(applicationSchema.safeParse(blank).success).toBe(false);
+  });
+
+  it("keeps half-typed details exactly as they were typed", () => {
+    const draft = applicationDraftSchema.parse({ ...blank, personal: { ...blank.personal, email: "owais@", phone: "0300" }, experience: [{ title: "", company: "Shop", years: "2" }], goals: "A job" });
+    expect(draft.personal).toMatchObject({ email: "owais@", phone: "0300", city: "" });
+    expect(draft.experience).toEqual([{ title: "", company: "Shop", years: "2" }]);
+    expect(draft.goals).toBe("A job");
+  });
+
+  it("still needs a course and limits the length", () => {
+    expect(applicationDraftSchema.safeParse({ ...blank, courseId: "" }).success).toBe(false);
+    expect(applicationDraftSchema.safeParse({ ...blank, goals: "x".repeat(2001) }).success).toBe(false);
   });
 });
 

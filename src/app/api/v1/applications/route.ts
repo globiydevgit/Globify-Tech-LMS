@@ -26,6 +26,6 @@ export const POST = handle(async (req) => {
   const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
   await enforceRateLimit(`application:${user?.id ?? ip}`, 5, 3600);
   const input = applicationSchema.parse(await readJson(req));
-  const application = await submitApplication(input, { userId: user?.id ?? null, submit: true });
+  const application = await submitApplication(input, { userId: user?.id ?? null });
   return jsonOk({ id: application.id, number: application.number, status: application.status }, undefined, { status: 201 });
 });

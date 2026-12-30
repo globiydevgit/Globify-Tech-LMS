@@ -6,10 +6,10 @@ import { useForm, useFieldArray } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ArrowLeft, ArrowRight, Check, Plus, Trash2, CheckCircle2 } from "lucide-react";
 import { z } from "zod";
-import { applicationSchema, type ApplicationInput } from "@/lib/validation/crm";
+import { applicationSchema, type ApplicationDraft, type ApplicationInput } from "@/lib/validation/crm";
 
 type ApplyFormValues = z.input<typeof applicationSchema>;
-import { submitApplicationAction } from "@/server/actions/applications";
+import { submitApplicationAction, saveApplicationDraftAction } from "@/server/actions/applications";
 import { Form, FormField, FormItem, FormLabel, FormControl, FormMessage, FormDescription } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -30,25 +30,47 @@ export interface ApplyCourseOption {
   batches: Array<{ id: string; code: string; name: string; startDate: string; mode: string; seatsLeft: number }>;
 }
 
+/** An unfinished application this person saved earlier. */
+export interface ApplySavedDraft {
+  id: string;
+  savedAt: string;
+  values: ApplicationDraft;
+  documents: Array<UploadedFile & { kind: string }>;
+}
+
 const STEPS = ["Course", "Personal", "Education", "Goals", "Documents", "Review"] as const;
 
-export function ApplyForm({ courses, initialCourseSlug, signedIn, defaults }: { courses: ApplyCourseOption[]; initialCourseSlug?: string; signedIn: boolean; defaults?: { firstName?: string; lastName?: string; email?: string; phone?: string } }) {
+const BLANK_EDUCATION = { level: "", institution: "", field: "", year: "" };
+
+export function ApplyForm({ courses, initialCourseSlug, signedIn, draft: savedDraft, defaults }: { courses: ApplyCourseOption[]; initialCourseSlug?: string; signedIn: boolean; draft?: ApplySavedDraft; defaults?: { firstName?: string; lastName?: string; email?: string; phone?: string } }) {
   const router = useRouter();
+  // Saving refreshes this page, so keep to the draft the form was opened with.
+  const [draft] = React.useState(savedDraft);
   const [step, setStep] = React.useState(0);
-  const [files, setFiles] = React.useState<Record<string, UploadedFile[]>>({});
+  const [files, setFiles] = React.useState<Record<string, UploadedFile[]>>(() => {
+    const saved: Record<string, UploadedFile[]> = {};
+    for (const { kind, ...file } of draft?.documents ?? []) (saved[kind] ??= []).push(file);
+    return saved;
+  });
   const [pending, start] = React.useTransition();
   const [result, setResult] = React.useState<{ id: string; number: string } | null>(null);
   const [serverError, setServerError] = React.useState<string | null>(null);
-  const initialCourse = courses.find((c) => c.slug === initialCourseSlug) ?? courses[0];
+  const initialCourse = courses.find((c) => (draft ? c.id === draft.values.courseId : c.slug === initialCourseSlug)) ?? courses[0];
 
   const form = useForm<ApplyFormValues, unknown, ApplicationInput>({
     resolver: zodResolver(applicationSchema),
-    defaultValues: {
+    defaultValues: draft ? {
+      ...draft.values,
+      // The batch may have filled up or started since the draft was saved.
+      preferredBatchId: initialCourse?.batches.some((b) => b.id === draft.values.preferredBatchId) ? draft.values.preferredBatchId : null,
+      education: draft.values.education.length ? draft.values.education : [BLANK_EDUCATION],
+      acceptTerms: false as never,
+    } : {
       courseId: initialCourse?.id ?? "",
       preferredMode: "HYBRID",
       preferredBatchId: null,
       personal: { firstName: defaults?.firstName ?? "", lastName: defaults?.lastName ?? "", email: defaults?.email ?? "", phone: defaults?.phone ?? "", whatsapp: "", city: "", dateOfBirth: "", gender: undefined, address: "" },
-      education: [{ level: "", institution: "", field: "", year: "" }],
+      education: [BLANK_EDUCATION],
       experience: [],
       goals: "",
       documents: [],
@@ -76,24 +98,32 @@ export function ApplyForm({ courses, initialCourseSlug, signedIn, defaults }: { 
     if (valid) setStep((s) => Math.min(STEPS.length - 1, s + 1));
   };
 
-  const submit = (asDraft: boolean) =>
+  const attached = () => Object.entries(files).flatMap(([kind, list]) => list.map((f) => ({ kind: kind as ApplicationDraft["documents"][number]["kind"], mediaId: f.mediaId })));
+
+  const showError = (error: { message: string; fields?: Record<string, string[]> }) => {
+    setServerError(error.message);
+    for (const [k, msgs] of Object.entries(error.fields ?? {})) form.setError(k as never, { message: msgs[0] });
+  };
+
+  // A draft is saved as it stands: half-filled fields are fine until it is submitted.
+  const saveDraft = () =>
+    start(async () => {
+      setServerError(null);
+      const res = await saveApplicationDraftAction({ ...form.getValues(), documents: attached() }, { draftId: draft?.id });
+      if (!res.ok) return showError(res.error);
+      toast.success("Draft saved. Open the application form again any time to finish it.");
+      router.push(`/apply/${res.data.id}`);
+    });
+
+  const submit = () =>
     form.handleSubmit(
       (data) =>
         start(async () => {
           setServerError(null);
-          const docs = Object.entries(files).flatMap(([kind, list]) => list.map((f) => ({ kind: kind as "CNIC" | "TRANSCRIPT" | "PHOTO" | "CV" | "OTHER", mediaId: f.mediaId })));
-          const res = await submitApplicationAction({ ...data, documents: docs }, { submit: !asDraft });
+          const res = await submitApplicationAction({ ...data, documents: attached() }, { draftId: draft?.id });
           if (!res.ok) {
-            setServerError(res.error.message);
-            if (res.error.fields) {
-              for (const [k, msgs] of Object.entries(res.error.fields)) form.setError(k as never, { message: msgs[0] });
-              setStep(0);
-            }
-            return;
-          }
-          if (asDraft) {
-            toast.success("Draft saved. Sign in any time to finish it.");
-            router.push(`/apply/${res.data.id}`);
+            showError(res.error);
+            if (res.error.fields) setStep(0);
             return;
           }
           setResult(res.data);
@@ -136,6 +166,7 @@ export function ApplyForm({ courses, initialCourseSlug, signedIn, defaults }: { 
           ))}
         </ol>
 
+        {draft ? <Alert variant="info">This is the draft you saved on {draft.savedAt}. Check each step, then submit it.</Alert> : null}
         {serverError ? <Alert variant="danger">{serverError}</Alert> : null}
 
         <div className="surface flex flex-col gap-6 p-6 md:p-8">
@@ -237,7 +268,7 @@ export function ApplyForm({ courses, initialCourseSlug, signedIn, defaults }: { 
                     </Button>
                   </div>
                 ))}
-                <Button type="button" variant="secondary" size="sm" className="w-fit" onClick={() => education.append({ level: "", institution: "", field: "", year: "" })}>
+                <Button type="button" variant="secondary" size="sm" className="w-fit" onClick={() => education.append(BLANK_EDUCATION)}>
                   <Plus /> Add education
                 </Button>
               </div>
@@ -309,13 +340,14 @@ export function ApplyForm({ courses, initialCourseSlug, signedIn, defaults }: { 
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* Leaving a field checks it, and its message appearing or going moves these buttons mid-press, which loses the click. Keep the focus in the field. */}
+        <div className="flex flex-wrap items-center justify-between gap-3" onMouseDown={(e) => e.preventDefault()}>
           <Button type="button" variant="ghost" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0 || pending}>
             <ArrowLeft className="rtl:rotate-180" /> Back
           </Button>
           <div className="flex gap-2">
             {signedIn && step > 0 && step < STEPS.length - 1 ? (
-              <Button type="button" variant="secondary" onClick={() => submit(true)} loading={pending}>
+              <Button type="button" variant="secondary" onClick={saveDraft} loading={pending}>
                 Save draft
               </Button>
             ) : null}
@@ -324,7 +356,7 @@ export function ApplyForm({ courses, initialCourseSlug, signedIn, defaults }: { 
                 Continue <ArrowRight className="rtl:rotate-180" />
               </Button>
             ) : (
-              <Button type="button" size="lg" onClick={() => submit(false)} loading={pending}>
+              <Button type="button" size="lg" onClick={submit} loading={pending}>
                 Submit application
               </Button>
             )}

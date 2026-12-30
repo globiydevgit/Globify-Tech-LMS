@@ -28,7 +28,7 @@ export default async function ApplicationStatusPage({ params }: { params: Promis
 
   return (
     <>
-      <PageHero eyebrow="Application" title={isOwner ? `Hi ${personal.firstName}, here's where things stand.` : `Application ${app.number}`} description={app.course.title} crumbs={[{ label: "Admissions", href: "/admissions" }, { label: app.number }]}>
+      <PageHero eyebrow="Application" title={isOwner ? (personal.firstName ? `Hi ${personal.firstName}, here's where things stand.` : "Here's where things stand.") : `Application ${app.number}`} description={app.course.title} crumbs={[{ label: "Admissions", href: "/admissions" }, { label: app.number }]}>
         <Badge variant={statusVariant(app.status)} className="px-3 py-1 text-sm">{enumLabel(app.status)}</Badge>
       </PageHero>
       <div className="container-x grid max-w-4xl gap-10 py-12 lg:grid-cols-12">
