@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Noto_Naskh_Arabic } from "next/font/google";
 import { NextIntlClientProvider } from "next-intl";
 import { getLocale } from "next-intl/server";
+import { MetaPixel } from "@/components/analytics/meta-pixel";
 import { Providers } from "@/components/providers";
 import { Intro } from "@/components/brand/intro";
 import { PageLoader } from "@/components/brand/page-loader";
@@ -49,6 +50,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <Providers>{children}</Providers>
         </NextIntlClientProvider>
         <PageLoader />
+        <MetaPixel />
       </body>
     </html>
   );
