@@ -25,7 +25,7 @@ const GROUPS: Record<string, { label: string; description: string }> = {
   finance: { label: "Finance", description: "Invoice due dates and reminder timing." },
   risk: { label: "Student success engine", description: "Inactivity windows for risk scoring." },
   gamification: { label: "Gamification", description: "Points, badges and streaks." },
-  community: { label: "Community", description: "Moderation defaults." },
+  community: { label: "Community", description: "What people can do in the app's Community tab. Switching a feature off takes effect within a few minutes. Reports are reviewed under Engagement, Reports & safety." },
   seo: { label: "SEO", description: "Site-wide defaults." },
   ai: { label: "Globify AI", description: "Switch AI features on or off without a deploy." },
   features: { label: "Feature flags", description: "Turn public features on or off." },

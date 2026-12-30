@@ -22,6 +22,9 @@ export const SETTING_DEFAULTS = {
   "risk.inactiveDaysMedium": 5,
   "gamification.enabled": true,
   "community.requireApproval": false,
+  // The app's social side (src/server/services/social.ts). Off hides the feature without a new app.
+  "community.postsEnabled": true,
+  "community.messagesEnabled": true,
   "seo.defaultOgImage": "",
   "ai.tutorEnabled": true,
   "ai.courseBuilderEnabled": true,

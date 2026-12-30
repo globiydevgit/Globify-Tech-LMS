@@ -60,13 +60,17 @@ export function validateUpload(input: PresignInput) {
   if (input.size > limit) throw AppError.validation(`Files must be smaller than ${LIMITS_MB[input.kind]} MB.`);
 }
 
+/** Folders whose files are never handed out by their plain address. */
+const PRIVATE_FOLDERS = ["student-content", "messages"];
+
 /** Creates a pending Media record and returns a presigned upload target. */
 export async function presignUpload(input: PresignInput, uploadedById: string) {
   validateUpload(input);
   const name = safeName(input.fileName);
   const folder = input.folder?.replace(/^\/+|\/+$/g, "") || "uploads";
   // Students' task uploads for Hermes are private until the institute approves them (brief §18).
-  const isPublic = !(folder === "student-content" || folder.startsWith("student-content/"));
+  // Pictures in private messages are private too: only the people in the chat get a link to them.
+  const isPublic = !PRIVATE_FOLDERS.some((f) => folder === f || folder.startsWith(`${f}/`));
   const key = `${folder}/${new Date().getFullYear()}/${randomUUID()}-${name}`;
   const signed = await storage().getSignedUploadUrl(key, input.mime, input.size);
   const media = await prisma.media.create({
@@ -126,6 +130,8 @@ export async function listMedia(params: { q?: string; kind?: MediaKind; folderId
   const pageSize = params.pageSize ?? 40;
   const where = {
     deletedAt: null,
+    // Pictures people sent each other in private messages are not part of the library.
+    NOT: { key: { startsWith: "messages/" } },
     ...(params.kind ? { kind: params.kind } : {}),
     ...(params.folderId !== undefined ? { folderId: params.folderId } : {}),
     ...(params.q ? { OR: [{ fileName: { contains: params.q } }, { alt: { contains: params.q } }, { tags: { array_contains: params.q } }] } : {}),

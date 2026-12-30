@@ -4,6 +4,8 @@ import { AppError } from "@/server/errors";
 import { sanitizeRichText } from "@/lib/sanitize";
 import { notify } from "./notifications";
 import { slugify } from "@/lib/utils";
+import { log } from "@/server/log";
+import { AUDIT, messagePreview, messagesPathForRoles } from "@/lib/social";
 
 /** Can the user see a discussion scope? Students need enrollment/batch membership; staff pass. */
 async function assertScope(userId: string, scope: { courseId?: string | null; batchId?: string | null; groupId?: string | null }, isStaff: boolean) {
@@ -41,7 +43,7 @@ export async function replyToDiscussion(input: { authorId: string; isStaff: bool
     return r;
   });
   if (d.authorId !== input.authorId) {
-    await notify({ userId: d.authorId, event: "MESSAGE", data: { title: d.title }, href: `/student/community/${d.id}`, fallback: { title: `New reply on "${d.title}"`, body: input.body.replace(/<[^>]+>/g, "").slice(0, 140) }, channels: ["IN_APP"] });
+    await notify({ userId: d.authorId, event: "MESSAGE", data: { title: d.title }, href: `/student/community/${d.id}`, fallback: { title: `New reply on "${d.title}"`, body: input.body.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140) } });
   }
   return reply;
 }
@@ -92,7 +94,7 @@ export async function feedForStudent(studentId: string, params: { courseId?: str
   const where: Prisma.DiscussionWhereInput = {
     deletedAt: null,
     ...(params.q ? { OR: [{ title: { contains: params.q } }, { body: { contains: params.q } }] } : {}),
-    ...(params.courseId ? { courseId: params.courseId } : params.batchId ? { batchId: params.batchId } : { OR: [{ courseId: { in: enrollments.map((e) => e.courseId) } }, { batchId: { in: memberships.map((m) => m.batchId) } }, { groupId: { in: groups?.user.groupMemberships.map((g) => g.groupId) ?? [] } }, { group: { isPrivate: false } }] }),
+    ...(params.courseId ? { courseId: params.courseId } : params.batchId ? { batchId: params.batchId } : { OR: [{ courseId: { in: enrollments.map((e) => e.courseId) } }, { batchId: { in: memberships.map((m) => m.batchId) } }, { groupId: { in: groups?.user.groupMemberships.map((g) => g.groupId) ?? [] } }, { group: { isPrivate: false } }, { courseId: null, batchId: null, lessonId: null, groupId: null }] }),
   };
   const [items, total] = await Promise.all([
     prisma.discussion.findMany({ where, orderBy: [{ isPinned: "desc" }, { lastReplyAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }], skip: (page - 1) * pageSize, take: pageSize, include: { author: { select: { name: true, avatar: { select: { url: true } } } }, course: { select: { title: true } }, batch: { select: { code: true } }, group: { select: { name: true } }, _count: { select: { reactions: true } } } }),
@@ -109,40 +111,72 @@ export async function getDiscussion(id: string) {
 
 // ───────────── Direct messages ─────────────
 
+/** Has one person blocked the other? Blocks are audit entries (see src/lib/social.ts); the latest one decides. */
+export async function hasBlocked(blockerId: string, targetId: string): Promise<boolean> {
+  const last = await prisma.auditLog.findFirst({ where: { actorId: blockerId, entityType: "User", entityId: targetId, action: { in: [AUDIT.block, AUDIT.unblock] } }, orderBy: { createdAt: "desc" }, select: { action: true } });
+  return last?.action === AUDIT.block;
+}
+
+/** In a private chat nobody writes once either person has blocked the other, on the website as in the app. */
+async function assertNotBlocked(senderId: string, otherId: string) {
+  if (await hasBlocked(senderId, otherId)) throw AppError.conflict("You blocked this person. Unblock them to send a message.");
+  if (await hasBlocked(otherId, senderId)) throw AppError.forbidden("You can't message this person.");
+}
+
 export async function startConversation(input: { userId: string; participantIds: string[]; title?: string; body: string }) {
   const participants = [...new Set([input.userId, ...input.participantIds])];
   if (participants.length === 2) {
+    await assertNotBlocked(input.userId, participants.find((id) => id !== input.userId)!);
     const existing = await prisma.conversation.findFirst({ where: { isGroup: false, participants: { every: { userId: { in: participants } } }, AND: participants.map((id) => ({ participants: { some: { userId: id } } })) } });
     if (existing) {
-      await sendMessage({ conversationId: existing.id, senderId: input.userId, body: input.body });
+      await sendMessage({ conversationId: existing.id, senderId: input.userId, body: input.body, blocksChecked: true });
       return existing;
     }
   }
   const conversation = await prisma.conversation.create({ data: { title: input.title || null, isGroup: participants.length > 2, participants: { create: participants.map((userId) => ({ userId })) } } });
-  await sendMessage({ conversationId: conversation.id, senderId: input.userId, body: input.body });
+  await sendMessage({ conversationId: conversation.id, senderId: input.userId, body: input.body, blocksChecked: true });
   return conversation;
 }
 
-export async function sendMessage(input: { conversationId: string; senderId: string; body: string; attachmentId?: string | null }) {
+export async function sendMessage(input: { conversationId: string; senderId: string; body: string; attachmentId?: string | null; /** The caller already made sure neither person blocked the other. */ blocksChecked?: boolean }) {
   const member = await prisma.conversationParticipant.findUnique({ where: { conversationId_userId: { conversationId: input.conversationId, userId: input.senderId } } });
   if (!member) throw AppError.forbidden();
+  if (!input.blocksChecked) {
+    const conversation = await prisma.conversation.findUnique({ where: { id: input.conversationId }, select: { isGroup: true, participants: { select: { userId: true } } } });
+    const other = conversation && !conversation.isGroup ? conversation.participants.find((p) => p.userId !== input.senderId) : undefined;
+    if (other) await assertNotBlocked(input.senderId, other.userId);
+  }
   const message = await prisma.$transaction(async (tx) => {
     const m = await tx.message.create({ data: { conversationId: input.conversationId, senderId: input.senderId, body: input.body.trim(), attachmentId: input.attachmentId ?? null } });
     await tx.conversation.update({ where: { id: input.conversationId }, data: { lastMessageAt: new Date() } });
     await tx.conversationParticipant.update({ where: { conversationId_userId: { conversationId: input.conversationId, userId: input.senderId } }, data: { lastReadAt: new Date() } });
     return m;
   });
-  const others = await prisma.conversationParticipant.findMany({ where: { conversationId: input.conversationId, NOT: { userId: input.senderId }, isMuted: false }, select: { userId: true } });
-  const sender = await prisma.user.findUnique({ where: { id: input.senderId }, select: { name: true } });
-  await Promise.all(others.map((o) => notify({ userId: o.userId, event: "MESSAGE", data: { from: sender?.name ?? "" }, href: `/messages/${input.conversationId}`, fallback: { title: `Message from ${sender?.name}`, body: input.body.slice(0, 140) }, channels: ["IN_APP"] })));
+  // The message is sent; telling the others must never undo that.
+  try {
+    const others = await prisma.conversationParticipant.findMany({ where: { conversationId: input.conversationId, NOT: { userId: input.senderId }, isMuted: false }, select: { userId: true, user: { select: { roles: { select: { role: { select: { key: true } } } } } } } });
+    const sender = await prisma.user.findUnique({ where: { id: input.senderId }, select: { name: true } });
+    const body = messagePreview(input.body, !!input.attachmentId);
+    await Promise.all(
+      others.map(async (o) => {
+        // Each person's link opens their own messages page; the app turns it into the chat screen.
+        const href = `${messagesPathForRoles(o.user.roles.map((r) => r.role.key))}/${input.conversationId}`;
+        // One line per conversation in the notification list until it is read; every message still reaches the phone.
+        const waiting = await prisma.notification.findFirst({ where: { userId: o.userId, channel: "IN_APP", event: "MESSAGE", readAt: null, href }, select: { id: true } });
+        await notify({ userId: o.userId, event: "MESSAGE", data: { from: sender?.name ?? "" }, href, fallback: { title: sender?.name ? `Message from ${sender.name}` : "New message", body }, channels: waiting ? ["PUSH"] : ["IN_APP", "PUSH"] });
+      }),
+    );
+  } catch (error) {
+    log.error("message notification failed", { conversationId: input.conversationId, error: (error as Error).message });
+  }
   return message;
 }
 
 export async function listConversations(userId: string) {
-  const rows = await prisma.conversationParticipant.findMany({ where: { userId }, include: { conversation: { include: { participants: { include: { user: { select: { id: true, name: true, avatar: { select: { url: true } } } } } }, messages: { orderBy: { createdAt: "desc" }, take: 1 } } } }, orderBy: { conversation: { lastMessageAt: { sort: "desc", nulls: "last" } } } });
+  const rows = await prisma.conversationParticipant.findMany({ where: { userId }, include: { conversation: { include: { participants: { include: { user: { select: { id: true, name: true, avatar: { select: { url: true } } } } } }, messages: { where: { deletedAt: null }, orderBy: { createdAt: "desc" }, take: 1 } } } }, orderBy: { conversation: { lastMessageAt: { sort: "desc", nulls: "last" } } } });
   return Promise.all(
     rows.map(async (r) => {
-      const unread = await prisma.message.count({ where: { conversationId: r.conversationId, NOT: { senderId: userId }, createdAt: { gt: r.lastReadAt ?? new Date(0) } } });
+      const unread = await prisma.message.count({ where: { conversationId: r.conversationId, deletedAt: null, NOT: { senderId: userId }, createdAt: { gt: r.lastReadAt ?? new Date(0) } } });
       return { ...r.conversation, unread, others: r.conversation.participants.filter((p) => p.userId !== userId).map((p) => p.user), last: r.conversation.messages[0] ?? null };
     }),
   );
@@ -162,7 +196,7 @@ export async function getConversation(conversationId: string, userId: string) {
 export async function unreadMessageCount(userId: string) {
   const rows = await prisma.conversationParticipant.findMany({ where: { userId }, select: { conversationId: true, lastReadAt: true } });
   let total = 0;
-  for (const r of rows) total += await prisma.message.count({ where: { conversationId: r.conversationId, NOT: { senderId: userId }, createdAt: { gt: r.lastReadAt ?? new Date(0) } } });
+  for (const r of rows) total += await prisma.message.count({ where: { conversationId: r.conversationId, deletedAt: null, NOT: { senderId: userId }, createdAt: { gt: r.lastReadAt ?? new Date(0) } } });
   return total;
 }
 

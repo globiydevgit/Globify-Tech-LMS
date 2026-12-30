@@ -34,6 +34,8 @@ const LABELS: Record<string, string> = {
   "risk.inactiveDaysMedium": "Inactive days for MEDIUM risk",
   "gamification.enabled": "Enable points, badges and streaks",
   "community.requireApproval": "Discussions need approval before showing",
+  "community.postsEnabled": "Let people post text and pictures for everyone (in the app)",
+  "community.messagesEnabled": "Let people send each other private messages (in the app)",
   "seo.defaultOgImage": "Default social image URL",
   "ai.tutorEnabled": "Student AI tutor",
   "ai.courseBuilderEnabled": "AI course builder",

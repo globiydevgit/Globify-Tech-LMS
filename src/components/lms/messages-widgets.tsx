@@ -89,7 +89,7 @@ export function NewConversation({ contacts, basePath }: { contacts: Array<{ id: 
   );
 }
 
-export function MessageThread({ conversationId, messages, userId }: { conversationId: string; messages: Array<{ id: string; body: string; createdAt: string; sender: { id: string; name: string; avatar?: { url: string } | null }; attachment?: { url: string; fileName: string } | null }>; userId: string }) {
+export function MessageThread({ conversationId, messages, userId }: { conversationId: string; messages: Array<{ id: string; body: string; createdAt: string; sender: { id: string; name: string; avatar?: { url: string } | null }; attachment?: { url: string; fileName: string; isImage?: boolean } | null }>; userId: string }) {
   const router = useRouter();
   const [body, setBody] = React.useState("");
   const [pending, start] = React.useTransition();
@@ -117,8 +117,15 @@ export function MessageThread({ conversationId, messages, userId }: { conversati
                 {!mine ? <Avatar name={m.sender.name} src={m.sender.avatar?.url} size="xs" className="mt-1" /> : null}
                 <div className={cn("max-w-[78%] rounded-2xl px-3.5 py-2 text-sm", mine ? "rounded-tr-sm bg-accent text-white" : "rounded-tl-sm bg-bg-muted")}>
                   {!mine ? <p className="mb-0.5 text-caption font-medium opacity-80">{m.sender.name}</p> : null}
-                  <p className="whitespace-pre-wrap">{m.body}</p>
-                  {m.attachment ? <a href={m.attachment.url} target="_blank" rel="noreferrer" className="mt-1 block underline">{m.attachment.fileName}</a> : null}
+                  {m.body ? <p className="whitespace-pre-wrap">{m.body}</p> : null}
+                  {m.attachment?.isImage ? (
+                    <a href={m.attachment.url} target="_blank" rel="noreferrer" className="mt-1 block">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- a private upload behind a signed link */}
+                      <img src={m.attachment.url} alt="Photo" className="max-h-72 max-w-full rounded-xl object-cover" loading="lazy" />
+                    </a>
+                  ) : m.attachment ? (
+                    <a href={m.attachment.url} target="_blank" rel="noreferrer" className="mt-1 block underline">{m.attachment.fileName}</a>
+                  ) : null}
                   <p className={cn("mt-1 text-[10px]", mine ? "text-white/70" : "text-fg-subtle")}>{relativeTime(m.createdAt)}</p>
                 </div>
               </li>

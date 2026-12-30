@@ -1,12 +1,15 @@
 import { MessageCircle } from "lucide-react";
 import { prisma } from "@/server/db/prisma";
 import { listConversations, getConversation, startConversation } from "@/server/services/community";
+import { mediaReadUrl } from "@/server/services/social";
+import { messagePreview } from "@/lib/social";
 import type { SessionUser } from "@/server/auth/session";
 import { ConversationList, MessageThread } from "./messages-widgets";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Avatar } from "@/components/ui/avatar";
 import { ROLE_LABELS, type RoleKey } from "@/lib/rbac";
 import { redirect } from "next/navigation";
+import { AppError } from "@/server/errors";
 
 /**
  * Shared messages surface for student / instructor / admin. Contacts are
@@ -33,17 +36,27 @@ export async function MessagesSurface({ user, basePath, activeId, to }: { user: 
     if (existing) redirect(`${basePath}/${existing.id}`);
     const target = await prisma.user.findUnique({ where: { id: to }, select: { name: true } });
     if (target) {
-      const c = await startConversation({ userId: user.id, participantIds: [to], body: `Hi ${target.name.split(" ")[0]},` });
-      redirect(`${basePath}/${c.id}`);
+      // Nothing is started with someone who blocked this person, or whom they blocked.
+      const c = await startConversation({ userId: user.id, participantIds: [to], body: `Hi ${target.name.split(" ")[0]},` }).catch((e) => (e instanceof AppError ? null : Promise.reject(e)));
+      if (c) redirect(`${basePath}/${c.id}`);
     }
   }
   const [conversations, contacts, thread] = await Promise.all([listConversations(user.id), contactsFor(user), activeId ? getConversation(activeId, user.id).catch(() => null) : null]);
   const active = thread?.conversation;
+  // Pictures sent in private chats are private files: each needs its signed address to open.
+  const messages = thread
+    ? await Promise.all(
+        thread.messages.map(async (m) => {
+          const a = m.attachment && !m.attachment.deletedAt ? m.attachment : null;
+          return { id: m.id, body: m.body, createdAt: m.createdAt.toISOString(), sender: m.sender, attachment: a ? { url: await mediaReadUrl(a), fileName: a.fileName, isImage: a.kind === "IMAGE" } : null };
+        }),
+      )
+    : [];
   const others = active?.participants.filter((p) => p.userId !== user.id).map((p) => p.user) ?? [];
   return (
     <div className="surface grid h-[calc(100vh-140px)] min-h-[520px] overflow-hidden lg:grid-cols-[320px_minmax(0,1fr)]">
       <div className={activeId ? "hidden border-e border-border lg:block" : "border-e border-border"}>
-        <ConversationList conversations={conversations.map((c) => ({ id: c.id, title: c.title, isGroup: c.isGroup, unread: c.unread, others: c.others, last: c.last ? { body: c.last.body, createdAt: c.last.createdAt.toISOString(), senderId: c.last.senderId } : null }))} basePath={basePath} activeId={activeId} contacts={contacts} userId={user.id} />
+        <ConversationList conversations={conversations.map((c) => ({ id: c.id, title: c.title, isGroup: c.isGroup, unread: c.unread, others: c.others, last: c.last ? { body: messagePreview(c.last.body, !!c.last.attachmentId), createdAt: c.last.createdAt.toISOString(), senderId: c.last.senderId } : null }))} basePath={basePath} activeId={activeId} contacts={contacts} userId={user.id} />
       </div>
       <div className={activeId ? "flex min-h-0 flex-col" : "hidden lg:flex"}>
         {thread && active ? (
@@ -55,7 +68,7 @@ export async function MessagesSurface({ user, basePath, activeId, to }: { user: 
                 <p className="text-caption text-fg-subtle">{active.participants.length} participants</p>
               </div>
             </div>
-            <MessageThread conversationId={active.id} userId={user.id} messages={thread.messages.map((m) => ({ id: m.id, body: m.body, createdAt: m.createdAt.toISOString(), sender: m.sender, attachment: m.attachment ? { url: m.attachment.url, fileName: m.attachment.fileName } : null }))} />
+            <MessageThread conversationId={active.id} userId={user.id} messages={messages} />
           </>
         ) : (
           <EmptyState icon={<MessageCircle />} title="Pick a conversation" description="Or start a new one with an instructor or counsellor." className="m-6 flex-1" />

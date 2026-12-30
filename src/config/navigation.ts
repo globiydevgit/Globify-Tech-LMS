@@ -189,6 +189,7 @@ export const ADMIN_NAV: NavGroup[] = [
     items: [
       { key: "notifications", href: "/admin/notifications", icon: "Bell", permission: "notifications.manage" },
       { key: "messages", href: "/admin/messages", icon: "MessageCircle" },
+      { key: "moderation", href: "/admin/moderation", icon: "Flag", permission: "community.moderate" },
       { key: "automation", href: "/admin/automation", icon: "Workflow", permission: "automation.manage" },
     ],
   },
